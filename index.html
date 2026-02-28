@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NeuralBalance | AI CartPole</title>
+    <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { background-color: #0f172a; color: white; }
+        .glass { 
+            background: rgba(30, 41, 59, 0.7); 
+            backdrop-filter: blur(12px); 
+            border: 1px solid rgba(255, 255, 255, 0.1); 
+        }
+        canvas { border-radius: 12px; box-shadow: 0 0 40px rgba(0, 0, 0, 0.5); }
+        .grid-bg {
+            background-image: linear-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+                              linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+            background-size: 40px 40px;
+        }
+    </style>
+</head>
+<body class="grid-bg min-h-screen flex flex-col items-center justify-center p-4">
+
+    <div class="text-center mb-8">
+        <h1 class="text-4xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-blue-400 to-emerald-400">
+            NeuralBalance AI
+        </h1>
+        <p class="text-slate-400 mt-2">DQN Reinforcement Learning running live in-browser</p>
+    </div>
+
+    <div class="glass p-6 rounded-3xl shadow-2xl w-full max-w-4xl">
+        <div class="flex justify-between items-center mb-4 px-2">
+            <div class="flex items-center gap-4">
+                <div class="h-3 w-3 rounded-full bg-emerald-500 animate-pulse"></div>
+                <span class="text-sm font-mono text-emerald-400">LIVE INFERENCE</span>
+            </div>
+            <div class="text-right">
+                <span class="text-slate-400 text-xs uppercase tracking-widest">Stability Score</span>
+                <div class="text-3xl font-bold font-mono text-white" id="s">0</div>
+            </div>
+        </div>
+
+        <canvas id="c" width="800" height="400" class="w-full bg-slate-900"></canvas>
+
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mt-6">
+            <div class="glass p-3 rounded-xl text-center">
+                <p class="text-[10px] text-slate-500 uppercase">Position</p>
+                <p id="stat-x" class="text-sm font-mono text-blue-300">0.00</p>
+            </div>
+            <div class="glass p-3 rounded-xl text-center">
+                <p class="text-[10px] text-slate-500 uppercase">Angle</p>
+                <p id="stat-theta" class="text-sm font-mono text-blue-300">0.00°</p>
+            </div>
+            <div class="glass p-3 rounded-xl text-center">
+                <p class="text-[10px] text-slate-500 uppercase">Model</p>
+                <p class="text-sm font-mono text-emerald-400 text-xs">ONNX Runtime</p>
+            </div>
+            <div class="glass p-3 rounded-xl text-center">
+                <p class="text-[10px] text-slate-500 uppercase">Device</p>
+                <p class="text-sm font-mono text-orange-400 text-xs">Client GPU</p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById("c");
+        const ctx = canvas.getContext("2d");
+
+        // Gymnasium-Exact Constants
+        const gravity = 9.8;
+        const masscart = 1.0;
+        const masspole = 0.1;
+        const total_mass = masscart + masspole;
+        const length = 0.5;
+        const polemass_length = masspole * length;
+        const force_mag = 10.0;
+        const tau = 0.02;
+        const x_threshold = 2.4, theta_threshold_radians = 12 * 2 * Math.PI / 360;
+        
+        // Render Consts
+        const scale = canvas.width / (x_threshold * 2.5); 
+
+        let x=0, x_dot=0, theta=0.02, theta_dot=0, score=0, session;
+
+        function reset() {
+
+            x = (Math.random()*0.1) - 0.05;
+            x_dot = (Math.random()*0.1) - 0.05;
+            theta = (Math.random()*0.1) - 0.05;
+            theta_dot = (Math.random()*0.1) - 0.05;
+            score = 0;
+        }
+
+        function step(action) {
+            const force = action === 1 ? force_mag : -force_mag;
+            const costheta = Math.cos(theta), sintheta = Math.sin(theta);
+            const temp = (force + polemass_length * theta_dot * theta_dot * sintheta) / total_mass;
+            const thetaacc = (gravity * sintheta - costheta * temp) / (length * (4.0/3.0 - masspole * costheta * costheta / total_mass));
+            const xacc = temp - polemass_length * thetaacc * costheta / total_mass;
+
+            x += tau * x_dot; x_dot += tau * xacc;
+            theta += tau * theta_dot; theta_dot += tau * thetaacc;
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            const centerX = canvas.width / 2 + x * scale;
+            const centerY = 300;
+
+            // Draw Ground Line
+            ctx.strokeStyle = "rgba(255,255,255,0.1)";
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(0, centerY + 15);
+            ctx.lineTo(canvas.width, centerY + 15);
+            ctx.stroke();
+
+            // Draw Cart
+            ctx.shadowBlur = 15; ctx.shadowColor = "#3b82f6";
+            ctx.fillStyle = "#3b82f6";
+            ctx.fillStyle = "#3b82f6";
+            ctx.fillRect(centerX - 35, centerY - 15, 70, 30);
+            ctx.fill();
+            ctx.shadowBlur = 0;
+
+            // Draw Pole
+            ctx.strokeStyle = "#f8fafc";
+            ctx.lineWidth = 8;
+            ctx.lineCap = "round";
+            ctx.beginPath();
+            ctx.moveTo(centerX, centerY);
+            ctx.lineTo(centerX + Math.sin(theta) * 120, centerY - Math.cos(theta) * 120);
+            ctx.stroke();
+
+            // Draw Joint
+            ctx.fillStyle = "white";
+            ctx.beginPath();
+            ctx.arc(centerX, centerY, 5, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        async function loop() {
+            if (!session) return;
+
+            // Normalizing inputs for the AI
+            const input = new Float32Array([x, x_dot, theta, theta_dot]);
+            const tensor = new ort.Tensor('float32', input, [1, 4]);
+            const out = await session.run({input: tensor});
+            const action = out.output.data[0] > out.output.data[1] ? 0 : 1;
+
+            step(action);
+            draw();
+
+            score++;
+            document.getElementById("s").innerText = score;
+            document.getElementById("stat-x").innerText = x.toFixed(2);
+            document.getElementById("stat-theta").innerText = (theta * 180 / Math.PI).toFixed(1) + "°";
+
+            if (Math.abs(x) > x_threshold || Math.abs(theta) > theta_threshold_radians) {
+                reset();
+            }
+            requestAnimationFrame(loop);
+        }
+
+        async function init() {
+            try {
+                session = await ort.InferenceSession.create('./cartpole_model.onnx');
+                loop();
+            } catch (e) {
+                console.error("Model loading failed. Make sure cartpole_model.onnx is in the same folder.");
+            }
+        }
+
+        init();
+    </script>
+</body>
+</html>
