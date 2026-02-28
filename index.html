@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>NeuralBalance | Interactive AI</title>
+    <title>NeuralBalance | Interactive AI Showcase</title>
     <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.min.js"></script>
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
@@ -14,6 +14,7 @@
                               linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
             background-size: 40px 40px;
         }
+        .confidence-bar { height: 8px; border-radius: 4px; transition: width 0.15s ease-out; }
         .mode-ai { color: #10b981; text-shadow: 0 0 10px #10b981; }
         .mode-manual { color: #f43f5e; text-shadow: 0 0 10px #f43f5e; }
     </style>
@@ -22,16 +23,18 @@
 
     <div class="text-center mb-6">
         <h1 class="text-4xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-blue-400 to-emerald-400">NeuralBalance AI</h1>
-        <p class="text-slate-400 mt-2 text-xs font-mono uppercase tracking-widest">[ SPACE ] TO TOGGLE CONTROL • [ ARROWS ] TO PUSH</p>
+        <p class="text-slate-400 mt-2 text-xs font-mono uppercase tracking-widest">[ SPACE ] TOGGLE • [ ARROWS ] PUSH</p>
     </div>
 
     <div class="glass p-6 rounded-3xl shadow-2xl w-full max-w-4xl">
+        
         <div class="flex justify-between items-end mb-4 px-2">
             <div>
-                <div id="status-led" class="flex items-center gap-4 transition-all">
+                <div class="flex items-center gap-4 transition-all">
                     <div id="led-color" class="h-3 w-3 rounded-full bg-emerald-500 animate-pulse"></div>
                     <span id="modeDisplay" class="text-sm font-mono font-bold mode-ai tracking-widest uppercase">MODE: AI STABILIZING</span>
                 </div>
+                <p id="instruction" class="text-[10px] text-slate-500 mt-1 uppercase">AI is processing environment state...</p>
             </div>
             <div class="text-right">
                 <span class="text-slate-400 text-xs uppercase tracking-widest">Stability Score</span>
@@ -39,7 +42,23 @@
             </div>
         </div>
 
-        <canvas id="c" width="800" height="400" class="w-full bg-slate-900 rounded-xl"></canvas>
+        
+        <div class="glass p-4 rounded-xl mb-4 bg-slate-900/50">
+            <div class="flex justify-between mb-2 text-[10px] uppercase tracking-widest text-slate-400 font-bold">
+                <span>Network Bias: Left</span>
+                <span>Network Bias: Right</span>
+            </div>
+            <div class="flex gap-4 items-center">
+                <div class="w-1/2 bg-slate-800 rounded-full h-2 overflow-hidden">
+                    <div id="conf-left" class="confidence-bar bg-blue-500" style="width: 50%"></div>
+                </div>
+                <div class="w-1/2 bg-slate-800 rounded-full h-2 overflow-hidden">
+                    <div id="conf-right" class="confidence-bar bg-emerald-500" style="width: 50%"></div>
+                </div>
+            </div>
+        </div>
+
+        <canvas id="c" width="800" height="400" class="w-full bg-slate-950 rounded-xl"></canvas>
 
         <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mt-6">
             <div class="glass p-3 rounded-xl text-center">
@@ -51,12 +70,12 @@
                 <p id="stat-theta" class="text-sm font-mono text-blue-300">0.00°</p>
             </div>
             <div class="glass p-3 rounded-xl text-center">
-                <p class="text-[10px] text-slate-500 uppercase">Latency</p>
-                <p class="text-sm font-mono text-emerald-400 text-xs">Real-time</p>
+                <p class="text-[10px] text-slate-500 uppercase">Logic Sync</p>
+                <p class="text-sm font-mono text-emerald-400 text-xs uppercase">Fixed 50Hz</p>
             </div>
             <div class="glass p-3 rounded-xl text-center">
-                <p class="text-[10px] text-slate-500 uppercase">Input Device</p>
-                <p id="deviceDisplay" class="text-sm font-mono text-orange-400 text-xs uppercase tracking-tighter">AI Neural Net</p>
+                <p class="text-[10px] text-slate-500 uppercase">Controller</p>
+                <p id="deviceDisplay" class="text-sm font-mono text-orange-400 text-xs uppercase">DQN Neural Net</p>
             </div>
         </div>
     </div>
@@ -65,24 +84,25 @@
         const canvas = document.getElementById("c");
         const ctx = canvas.getContext("2d");
 
-        // Gymnasium-Exact Constants
-        const gravity = 9.8, masscart = 1.0, masspole = 0.1, total_mass = 1.1;
-        const length = 0.5, polemass_length = 0.05, force_mag = 10.0, tau = 0.02;
+        // --- 1. PHYSICAL CONSTANTS (Gymnasium Match) ---
+        const gravity = 9.8, masscart = 1.0, masspole = 0.1;
+        const total_mass = masscart + masspole;
+        const length = 0.5, polemass_length = masspole * length;
+        const force_mag = 10.0, tau = 0.02; 
         const x_threshold = 2.4, theta_threshold_radians = 12 * 2 * Math.PI / 360;
         const scale = canvas.width / (x_threshold * 2.5); 
 
-        // Simulation State
+        // --- 2. APP STATE ---
         let x=0, x_dot=0, theta=0.02, theta_dot=0, score=0, session;
-        let lastAction = 0, manualAction = 0;
-        let mode = "ai"; // "ai" or "manual"
-        let lastTime = 0, fixedDelta = 20;
+        let lastAction = 0, manualAction = 0, mode = "ai";
+        let lastTime = 0, fixedDelta = 20; // 50Hz Lock
 
-        // --- INTERACTIVITY HANDLERS ---
+        // --- 3. INPUT HANDLING ---
         document.addEventListener("keydown", (e) => {
             if (e.key === "ArrowLeft") manualAction = 0;
             if (e.key === "ArrowRight") manualAction = 1;
             if (e.key === " ") {
-                e.preventDefault(); // Stop scrolling
+                e.preventDefault();
                 mode = mode === "ai" ? "manual" : "ai";
                 updateUI();
             }
@@ -92,17 +112,20 @@
             const display = document.getElementById("modeDisplay");
             const led = document.getElementById("led-color");
             const device = document.getElementById("deviceDisplay");
+            const instr = document.getElementById("instruction");
             
             if (mode === "manual") {
-                display.innerText = "MODE: MANUAL INTERVENTION";
+                display.innerText = "MODE: MANUAL OVERRIDE";
                 display.className = "text-sm font-mono font-bold mode-manual tracking-widest uppercase";
                 led.className = "h-3 w-3 rounded-full bg-rose-500 shadow-[0_0_10px_#f43f5e]";
-                device.innerText = "Keyboard (User)";
+                device.innerText = "User (Keyboard)";
+                instr.innerText = "Use arrows to balance the pole!";
             } else {
                 display.innerText = "MODE: AI STABILIZING";
                 display.className = "text-sm font-mono font-bold mode-ai tracking-widest uppercase";
                 led.className = "h-3 w-3 rounded-full bg-emerald-500 animate-pulse shadow-[0_0_10px_#10b981]";
-                device.innerText = "AI Neural Net";
+                device.innerText = "DQN Neural Net";
+                instr.innerText = "AI is processing environment state...";
             }
         }
 
@@ -158,13 +181,23 @@
             if (delta >= fixedDelta) {
                 lastTime = ts;
 
-                // Always run inference in background to keep AI ready
-                const input = new Float32Array([x, x_dot, theta, theta_dot]);
-                session.run({input: new ort.Tensor('float32', input, [1,4])}).then(out => {
-                    lastAction = out.output.data[0] > out.output.data[1] ? 0 : 1;
+                const inputData = new Float32Array([x, x_dot, theta, theta_dot]);
+                const tensor = new ort.Tensor('float32', inputData, [1,4]);
+
+                // --- 4. AI INFERENCE & CONFIDENCE CALC ---
+                session.run({input: tensor}).then(out => {
+                    const qL = out.output.data[0];
+                    const qR = out.output.data[1];
+                    
+                    lastAction = qL > qR ? 0 : 1;
+
+                    // Softmax visualization
+                    const eL = Math.exp(qL), eR = Math.exp(qR);
+                    const sum = eL + eR;
+                    document.getElementById("conf-left").style.width = (eL/sum * 100) + "%";
+                    document.getElementById("conf-right").style.width = (eR/sum * 100) + "%";
                 });
 
-                // Choose action based on mode
                 const action = (mode === "manual") ? manualAction : lastAction;
 
                 step(action);
@@ -182,6 +215,7 @@
 
         async function init() {
             try {
+                // Ensure cartpole_model.onnx is in the same folder
                 session = await ort.InferenceSession.create('./cartpole_model.onnx');
                 requestAnimationFrame(loop);
             } catch (e) { console.error("ONNX Load Error", e); }
